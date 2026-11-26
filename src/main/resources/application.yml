@@ -1,0 +1,75 @@
+spring:
+  application:
+    name: log-analysis-agent
+  threads:
+    virtual:
+      enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: log-analysis-agent
+      auto-offset-reset: earliest
+      # One incident per poll: an LLM call can take a while, and this keeps each
+      # poll well inside max.poll.interval.ms.
+      max-poll-records: 1
+      properties:
+        max.poll.interval.ms: 900000
+    producer:
+      acks: all
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+# Every value below can also be set through an environment variable,
+# e.g. agent.search.index-pattern -> AGENT_SEARCH_INDEX_PATTERN.
+agent:
+  search:
+    base-url: ${SEARCH_URL:http://localhost:9200}
+    username: ${SEARCH_USERNAME:}
+    password: ${SEARCH_PASSWORD:}
+    api-key: ${SEARCH_API_KEY:}
+    index-pattern: logs-*
+    # Names of the fields in your log documents. Dotted names work for nested
+    # objects too (e.g. log.level, service.name, error.stack_trace for ECS).
+    timestamp-field: "@timestamp"
+    level-field: level
+    service-field: service
+    message-field: message
+    stack-trace-field: stack_trace
+    error-levels: ERROR,FATAL,CRITICAL
+    report-index: log-analysis-reports
+    state-index: log-agent-state
+  monitor:
+    enabled: true
+    poll-interval: 30s
+    initial-lookback: 15m
+    ingest-lag: 5s
+    max-events-per-poll: 1000
+    min-occurrences: 1
+    cooldown: 15m
+    max-samples-per-incident: 8
+    context-window: 2m
+    context-lines: 40
+  llm:
+    provider: claude
+    # Leave empty to let the SDK read ANTHROPIC_API_KEY from the environment.
+    api-key: ""
+    model: claude-opus-5-5
+    max-tokens: 16000
+    effort: medium
+    refusal-fallback: true
+  kafka:
+    incident-topic: log-agent.incidents
+    report-topic: log-agent.reports
+    partitions: 3
+    replication-factor: 1

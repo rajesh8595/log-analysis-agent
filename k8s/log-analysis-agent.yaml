@@ -1,0 +1,102 @@
+# Deploys the agent. Elasticsearch/OpenSearch and Kafka are expected to exist already;
+# point the ConfigMap at them. Create the secret first:
+#
+#   kubectl create secret generic log-analysis-agent \
+#     --from-literal=ANTHROPIC_API_KEY=... \
+#     --from-literal=SEARCH_USERNAME=... \
+#     --from-literal=SEARCH_PASSWORD=...
+#
+#   kubectl apply -f k8s/log-analysis-agent.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: log-analysis-agent
+data:
+  SEARCH_URL: "https://elasticsearch.logging.svc:9200"
+  KAFKA_BOOTSTRAP_SERVERS: "kafka.kafka.svc:9092"
+  AGENT_SEARCH_INDEX_PATTERN: "logs-*"
+  AGENT_SEARCH_LEVEL_FIELD: "level"
+  AGENT_SEARCH_SERVICE_FIELD: "service"
+  AGENT_SEARCH_MESSAGE_FIELD: "message"
+  AGENT_SEARCH_STACK_TRACE_FIELD: "stack_trace"
+  AGENT_KAFKA_REPLICATION_FACTOR: "3"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: log-analysis-agent
+  labels:
+    app: log-analysis-agent
+spec:
+  # Keep this at 1. The polling loop holds its checkpoint and cooldown state per instance,
+  # so several replicas would each read the same logs and raise duplicate incidents.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: log-analysis-agent
+  template:
+    metadata:
+      labels:
+        app: log-analysis-agent
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: agent
+          image: log-analysis-agent:0.1.0   # replace with your registry path
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: log-analysis-agent
+            - secretRef:
+                name: log-analysis-agent
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: log-analysis-agent
+spec:
+  selector:
+    app: log-analysis-agent
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
